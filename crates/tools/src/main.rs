@@ -312,6 +312,7 @@ fn fixture(args: &[String]) -> Res<()> {
                 signatur: String::new(),
             }],
             rueckkanal: Some(cm1::model::Rueckkanal { key: "srv-box:1".into(), public: box_pub.clone(), adresse: format!("{base}r/") }),
+            push: None,
         },
         schluessel: vec![
             KeyEntry { key: ds_key.clone(), secret: ds_secret.clone(), dataset: ds_id.clone(), gueltig_ab: "2026-11-06".into() },
@@ -339,6 +340,7 @@ fn fixture(args: &[String]) -> Res<()> {
         .collect(),
         modules: module_entries.iter().map(|m| m.id.clone()).collect(),
         hinweise: vec![],
+        stand: serde_json::Value::Null,
         geraet: Some(cm1::model::Geraet {
             nr: 1,
             name: "Handy".into(),

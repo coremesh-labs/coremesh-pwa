@@ -8,11 +8,15 @@
 //! kleinen Vorschaubildern); der Server ordnet die Meldung später über die Kennung einem Vorgang
 //! zu, den der Teilnehmer dann im Modul „Vorgänge“ sieht.
 //!
+//! Was daraus geworden ist, liefert der Server über die Startdatei (host.stand): eingegangen, in
+//! Bearbeitung, erledigt, nicht weiter verfolgt – mit Antwort der Verwaltung. Abgeschlossenes
+//! steht im Archiv und verschwindet nach der Frist des Servers vom Gerät.
+//!
 //! Das Modul braucht keine Datasets – es kann jede Rolle bekommen.
 
 mod logic;
 
-use logic::{Ausgang, Datei, Meldung, Schritt, DATEI, ENTFERNEN, TEXT};
+use logic::{Ausgang, Datei, Meldung, Schritt, Stand, DATEI, ENTFERNEN, ERLEDIGT, TEXT};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -129,6 +133,8 @@ struct App {
     root: HtmlElement,
     meldungen: Vec<Meldung>,
     ausgang: Vec<Ausgang>,
+    /// Stand des Servers; None = liefert keinen (ältere Hülle bzw. Server)
+    stand: Option<Stand>,
     ansicht: Ansicht,
     /// ausgewählte, noch nicht gesendete Dateien
     auswahl: Vec<Datei>,
@@ -138,6 +144,8 @@ struct App {
     grund: String,
     /// Datei (Nachrichten-ID), die entfernt werden soll – wartet auf Bestätigung
     entfernen: Option<String>,
+    /// „Hat sich erledigt“ wartet auf Bestätigung
+    abschluss: bool,
     status: String,
     fehler: bool,
     beschaeftigt: bool,
@@ -153,34 +161,51 @@ pub async fn mount_melden(host: JsValue, root: HtmlElement) -> Result<(), JsValu
         root,
         meldungen: Vec::new(),
         ausgang: Vec::new(),
+        stand: None,
         ansicht: Ansicht::Liste,
         auswahl: Vec::new(),
         betreff: String::new(),
         text: String::new(),
         grund: String::new(),
         entfernen: None,
+        abschluss: false,
         status: String::new(),
         fehler: false,
         beschaeftigt: false,
     }));
     install_listeners(&app)?;
-    laden(&app).await;
+    laden(&app, false).await;
     Ok(())
 }
 
 // ---------- Laden und Speichern ----------
 
-async fn laden(app: &Shared) {
+/// neu = true: vorher den Stand beim Server holen.
+async fn laden(app: &Shared, neu: bool) {
     let host = app.borrow().host.clone();
     let meldungen: Vec<Meldung> = match call(&host, "store_get", &[JsValue::from_str(SPEICHER)]).await {
         Ok(v) => v.as_string().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
     let ausgang = ausgang_laden(&host).await;
-    let mut a = app.borrow_mut();
-    a.meldungen = meldungen;
-    a.ausgang = ausgang;
-    paint(&mut a);
+    let stand = match call(&host, "stand", &[JsValue::from_bool(neu)]).await {
+        Ok(v) => v.as_string().and_then(|j| logic::stand_lesen(&j)),
+        Err(_) => None,
+    };
+    let geaendert = {
+        let mut a = app.borrow_mut();
+        merke_eingaben(&mut a);
+        a.meldungen = meldungen;
+        a.ausgang = ausgang;
+        a.stand = stand;
+        let App { meldungen, stand, ausgang, .. } = &mut *a;
+        let g = logic::abgleichen(meldungen, stand.as_ref(), ausgang, &jetzt());
+        paint(&mut a);
+        g
+    };
+    if geaendert {
+        let _ = speichern(app).await;
+    }
 }
 
 async fn ausgang_laden(host: &JsValue) -> Vec<Ausgang> {
@@ -232,6 +257,7 @@ fn install_listeners(app: &Shared) -> Result<(), JsValue> {
                 let mut x = a.borrow_mut();
                 merke_eingaben(&mut x);
                 x.entfernen = el.get_attribute("data-msg");
+                x.abschluss = false;
                 x.grund.clear();
                 paint(&mut x);
             }
@@ -244,8 +270,19 @@ fn install_listeners(app: &Shared) -> Result<(), JsValue> {
             "entfernen-ja" => spawn_local(entfernen(a.clone())),
             "aktualisieren" => {
                 let a2 = a.clone();
-                spawn_local(async move { laden(&a2).await });
+                spawn_local(async move { laden(&a2, true).await });
             }
+            "archiv" => spawn_local(archivieren(a.clone(), true)),
+            "archiv-zurueck" => spawn_local(archivieren(a.clone(), false)),
+            "erledigt" | "erledigt-nein" => {
+                let mut x = a.borrow_mut();
+                merke_eingaben(&mut x);
+                x.abschluss = act == "erledigt";
+                x.entfernen = None;
+                x.grund.clear();
+                paint(&mut x);
+            }
+            "erledigt-ja" => spawn_local(abschliessen(a.clone())),
             _ => {}
         }
     });
@@ -281,6 +318,7 @@ fn wechsel(app: &Shared, ansicht: Ansicht) {
         a.betreff.clear();
         a.text.clear();
         a.entfernen = None;
+        a.abschluss = false;
         a.status.clear();
     }
     a.ansicht = ansicht;
@@ -319,7 +357,7 @@ async fn absenden(app: Shared) {
         return;
     }
     let guid = neue_kennung();
-    app.borrow_mut().meldungen.insert(0, Meldung { guid: guid.clone(), betreff: betreff.clone(), erstellt: jetzt(), schritte: Vec::new() });
+    app.borrow_mut().meldungen.insert(0, Meldung { guid: guid.clone(), betreff: betreff.clone(), erstellt: jetzt(), ..Default::default() });
     let text = if text.is_empty() { betreff.clone() } else { text };
     if senden(&app, &guid, &betreff, Some(text), dateien).await {
         let mut a = app.borrow_mut();
@@ -349,7 +387,54 @@ async fn nachtragen(app: Shared) {
         a.auswahl.clear();
         a.text.clear();
         a.status = "Nachgetragen.".into();
+        if let Some(m) = a.meldungen.iter_mut().find(|m| m.guid == guid) {
+            m.archiviert = false; // geht weiter
+        }
         paint(&mut a);
+    } else {
+        return;
+    }
+    let _ = speichern(&app).await;
+}
+
+/// Nur auf diesem Gerät: ins Archiv bzw. zurück in die Liste.
+async fn archivieren(app: Shared, ab: bool) {
+    {
+        let mut a = app.borrow_mut();
+        let Ansicht::Meldung(g) = a.ansicht.clone() else { return };
+        if let Some(m) = a.meldungen.iter_mut().find(|m| m.guid == g) {
+            m.archiviert = ab;
+        }
+    }
+    let fehler = speichern(&app).await.err();
+    wechsel(&app, Ansicht::Liste);
+    match fehler {
+        Some(e) => set_status(&app, &e, true, false),
+        None => set_status(&app, if ab { "Liegt jetzt im Archiv." } else { "Steht wieder in der Liste." }, false, false),
+    }
+}
+
+/// „Hat sich erledigt“: der Verwaltung Bescheid geben und ins Archiv legen.
+async fn abschliessen(app: Shared) {
+    let (guid, grund) = {
+        let mut a = app.borrow_mut();
+        merke_eingaben(&mut a);
+        let Ansicht::Meldung(g) = a.ansicht.clone() else { return };
+        (g, a.grund.trim().to_string())
+    };
+    set_status(&app, "Wird gesendet …", false, true);
+    match schicken(&app, &guid, logic::erledigt_daten(&grund)).await {
+        Ok(msg) => {
+            add_schritt(&app, &guid, Schritt { msg, art: ERLEDIGT.into(), zeit: jetzt(), text: grund, ..Default::default() });
+            if let Some(m) = app.borrow_mut().meldungen.iter_mut().find(|m| m.guid == guid) {
+                m.archiviert = true;
+            }
+            let _ = speichern(&app).await;
+            nach_senden(&app, "", false).await;
+            wechsel(&app, Ansicht::Liste);
+            set_status(&app, "Die Verwaltung erfährt, dass es sich erledigt hat. Die Meldung liegt jetzt im Archiv.", false, false);
+        }
+        Err(e) => set_status(&app, &e, true, false),
     }
 }
 
@@ -546,24 +631,109 @@ fn liste_html(a: &App) -> String {
         h.push_str("<p class=\"leer\">Noch nichts gemeldet.</p>");
         return h;
     }
-    h.push_str("<h2>Meine Meldungen</h2><ul class=\"liste anliegen\">");
-    for m in &a.meldungen {
+    let (archiv, offen): (Vec<&Meldung>, Vec<&Meldung>) =
+        a.meldungen.iter().partition(|m| logic::im_archiv(m, a.stand.as_ref(), &a.ausgang));
+    h.push_str("<h2>Meine Meldungen</h2>");
+    if offen.is_empty() {
+        h.push_str("<p class=\"leer\">Nichts offen.</p>");
+    } else {
+        h.push_str(&zeilen_html(a, &offen));
+    }
+    if !archiv.is_empty() {
+        h.push_str(&format!("<details class=\"archiv\"><summary>Archiv ({})</summary>{}", archiv.len(), zeilen_html(a, &archiv)));
+        if let Some(st) = &a.stand {
+            h.push_str(&format!("<p class=\"meta\">Abgeschlossene Meldungen verschwinden nach {} Tagen von selbst.</p>", st.archiv_tage));
+        }
+        h.push_str("</details>");
+    }
+    h
+}
+
+fn zeilen_html(a: &App, liste: &[&Meldung]) -> String {
+    let mut h = String::from("<ul class=\"liste anliegen\">");
+    for m in liste {
         let dateien = m.schritte.iter().filter(|s| s.art == DATEI && !logic::entfernt(m, &s.msg)).count();
-        let zustand = match logic::gesamt(m, &a.ausgang) {
-            "wartet" => "<span class=\"badge\">wartet auf Verbindung</span>",
-            "abgewiesen" => "<span class=\"badge warn\">abgewiesen</span>",
-            _ => "",
-        };
         h.push_str(&format!(
-            "<li><button class=\"zeile\" data-act=\"oeffnen\" data-guid=\"{}\"><strong>{}</strong> {zustand}\
+            "<li><button class=\"zeile\" data-act=\"oeffnen\" data-guid=\"{}\"><strong>{}</strong> {}\
              <span class=\"meta\">{}{}</span></button></li>",
             esc(&m.guid),
             esc(&m.betreff),
+            marke_html(a, m),
             esc(&logic::zeit_de(&m.erstellt)),
-            if dateien > 0 { format!(" · {dateien} Anhänge") } else { String::new() }
+            match dateien {
+                0 => String::new(),
+                1 => " · 1 Anhang".into(),
+                n => format!(" · {n} Anhänge"),
+            }
         ));
     }
     h.push_str("</ul>");
+    h
+}
+
+/// Marke an der Meldung: was im Ausgang hängt, sonst die Lage laut Server.
+fn marke_html(a: &App, m: &Meldung) -> String {
+    match logic::gesamt(m, &a.ausgang) {
+        "wartet" => return "<span class=\"badge\">wartet auf Verbindung</span>".into(),
+        "abgewiesen" => return "<span class=\"badge warn\">abgewiesen</span>".into(),
+        _ => {}
+    }
+    match logic::lage(a.stand.as_ref(), &m.guid) {
+        "" => String::new(),
+        l => format!("<span class=\"badge\">{l}</span>"),
+    }
+}
+
+/// Kopf einer Meldung: Lage, Antwort der Verwaltung, Weg zum Vorgang, Aufräumen.
+fn lage_html(a: &App, m: &Meldung) -> String {
+    let st = logic::im_stand(a.stand.as_ref(), &m.guid);
+    let mut h = String::new();
+    if a.stand.is_some() {
+        let satz = match st {
+            None => "Gesendet. Die Verwaltung hat die Meldung noch nicht abgerufen.".to_string(),
+            Some(s) => match s.status.as_str() {
+                "NEU" => "Bei der Verwaltung eingegangen.".into(),
+                "VORGANG" if !s.vorgang.is_empty() => "In Bearbeitung – weiter geht es im Modul „Vorgänge“.".into(),
+                "VORGANG" => "Die Verwaltung bearbeitet Ihr Anliegen.".into(),
+                "ERLEDIGT" if s.selbst => format!("Von Ihnen am {} als erledigt gemeldet.", logic::zeit_de(&s.am)),
+                "ERLEDIGT" => format!("Erledigt am {}.", logic::zeit_de(&s.am)),
+                "VERWORFEN" => format!("Am {} abgeschlossen: nicht weiter verfolgt.", logic::zeit_de(&s.am)),
+                _ => String::new(),
+            },
+        };
+        h.push_str(&format!("<div class=\"lage\"><p><strong>{}</strong></p>", esc(&satz)));
+        if let Some(s) = st {
+            if !s.text.is_empty() {
+                h.push_str(&format!("<p>Antwort der Verwaltung:<br>{}</p>", esc(&s.text).replace('\n', "<br>")));
+            }
+            if !s.vorgang.is_empty() {
+                // die Hülle öffnet das Modul (data-act="modul")
+                h.push_str(&format!("<p><button data-act=\"modul\" data-id=\"vorgang\">Vorgang {} ansehen</button></p>", esc(&s.vorgang)));
+            }
+        }
+        h.push_str("</div>");
+    }
+    if a.abschluss {
+        h.push_str(&format!(
+            "<div class=\"entfernen\"><label>Bemerkung für die Verwaltung (freiwillig)<textarea name=\"grund\" rows=\"2\">{}</textarea></label>\
+             <button data-act=\"erledigt-ja\">Hat sich erledigt</button> <button class=\"ghost\" data-act=\"erledigt-nein\">Abbrechen</button></div>",
+            esc(&a.grund)
+        ));
+        return h;
+    }
+    let fertig = st.is_some_and(|s| s.abgeschlossen());
+    let mut k = String::new();
+    if !fertig && m.schritte.last().is_none_or(|s| s.art != ERLEDIGT) && a.stand.is_some() {
+        k.push_str("<button data-act=\"erledigt\">Hat sich erledigt …</button> ");
+    }
+    if m.archiviert && !fertig {
+        k.push_str("<button class=\"ghost\" data-act=\"archiv-zurueck\">Aus dem Archiv holen</button>");
+    } else if !logic::im_archiv(m, a.stand.as_ref(), &a.ausgang) {
+        k.push_str("<button class=\"ghost\" data-act=\"archiv\">Ins Archiv</button>");
+    }
+    if !k.is_empty() {
+        h.push_str(&format!("<p class=\"knoepfe\">{k}</p>"));
+    }
     h
 }
 
@@ -618,11 +788,15 @@ fn neu_html(a: &App) -> String {
 fn meldung_html(a: &App, m: &Meldung) -> String {
     let mut h = format!(
         "<p><button class=\"ghost\" data-act=\"liste\">‹ Meine Meldungen</button></p><h2>{}</h2>\
-         <p class=\"meta\">gemeldet am {} · Kennung {}</p><ul class=\"verlauf\">",
+         <p class=\"meta\">gemeldet am {} · Kennung {}</p>{}<ul class=\"verlauf\">",
         esc(&m.betreff),
         esc(&logic::zeit_de(&m.erstellt)),
-        esc(&m.guid)
+        esc(&m.guid),
+        lage_html(a, m)
     );
+    if m.schritte.is_empty() {
+        h.push_str("<li><p>Auf einem anderen Gerät gemeldet – Texte und Bilder stehen nur dort.</p></li>");
+    }
     for s in &m.schritte {
         let (st, fehler) = logic::zustand(&a.ausgang, &s.msg);
         let chip = match st {
@@ -658,6 +832,7 @@ fn meldung_html(a: &App, m: &Meldung) -> String {
                 esc(&s.name),
                 if s.text.is_empty() { String::new() } else { format!(" – {}", esc(&s.text)) }
             )),
+            ERLEDIGT => h.push_str(&format!("<li class=\"hinweis-eintrag\">{kopf}<p>Hat sich erledigt{}</p></li>", if s.text.is_empty() { String::new() } else { format!(" – {}", esc(&s.text)) })),
             _ => h.push_str(&format!("<li>{kopf}<p>{}</p></li>", esc(&s.text).replace('\n', "<br>"))),
         }
     }
@@ -665,8 +840,7 @@ fn meldung_html(a: &App, m: &Meldung) -> String {
     h.push_str(&format!(
         "<h3>Nachtragen</h3><div class=\"anmerkung\">\
          <label>Text<textarea name=\"text\" rows=\"3\" placeholder=\"Neues dazu, Rückfrage …\">{}</textarea></label>{}\
-         <p><button class=\"primary\" data-act=\"nachtragen\"{}>Senden</button> <button class=\"ghost\" data-act=\"aktualisieren\">Stand aktualisieren</button></p></div>\
-         <p class=\"meta\">Sobald die Verwaltung daraus einen Vorgang macht, finden Sie ihn auch im Modul „Vorgänge“.</p>",
+         <p><button class=\"primary\" data-act=\"nachtragen\"{}>Senden</button> <button class=\"ghost\" data-act=\"aktualisieren\">Stand aktualisieren</button></p></div>",
         esc(&a.text),
         auswahl_html(a),
         if a.beschaeftigt { " disabled" } else { "" }

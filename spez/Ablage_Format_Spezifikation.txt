@@ -117,6 +117,14 @@ Ablage_Explorer_Modul_Konzept.txt. Was hier steht, ist verbindlich; „muss“ h
     geraet: dieses Gerät (ein Teilnehmer kann mehrere haben, jedes mit eigenem Benutzerschlüssel
       und eigener Startdatei) und sein Signaturschlüssel für Nachrichten (5.6). Fehlt adresse
       bzw. geraet, gibt es keinen Rückkanal.
+    stand (seit 2026.11.05-143, fehlt, wenn es keinen gibt): Antwort des Servers auf Nachrichten,
+      Modul → Nachrichtenart → JSON des Fachmoduls (Katalog Nachrichtenarten, „Stand für die App“):
+      {"melden": {"MELDUNG": {"archiv_tage": 30, "meldungen": [
+        {"id": "<Kennung>", "betreff": "…", "erstellt": "…Z", "status": "NEU|VORGANG|ERLEDIGT|VERWORFEN",
+         "am": "2026-12-02", "text": "Antwort der Verwaltung", "vorgang": "SM-2026-0001", "selbst": true}]}}}
+      vorgang nur, wenn der Teilnehmer ihn in der App sieht. Die Liste ist vollständig; was fehlt, ist
+      länger als archiv_tage abgeschlossen und wird auf dem Gerät gelöscht (nicht Ungesendetes).
+      Das Modul liest ihn mit host.stand(neu); neu = true holt vorher die Startdatei.
   5.2 Dataset-Index
     {
       "id": "7q2k…", "name": "Steuerunterlagen 2026", "fassung": 5, "stand": 2,

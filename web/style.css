@@ -353,3 +353,10 @@ body:has(.detail, .vg .vorschau) { overflow: hidden; }
 .melden-modul .badge { width: auto; flex: none; }
 .melden-modul .verlauf .dok, .melden-modul .auswahl li { border: none; padding: 0; background: transparent; }
 .melden-modul .verlauf button, .melden-modul .entfernen button { align-self: flex-start; width: auto; }
+.melden-modul .lage { padding: 10px 12px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.melden-modul .lage p { margin: 0; }
+.melden-modul .lage p + p { margin-top: 8px; }
+.melden-modul .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
+.melden-modul .knoepfe button, .melden-modul .lage button { width: auto; }
+.melden-modul .archiv { margin-top: 20px; }
+.melden-modul .archiv summary { cursor: pointer; padding: 8px 0; font-weight: 600; }

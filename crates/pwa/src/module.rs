@@ -209,6 +209,28 @@ pub fn make_host(st: &Shared, module: &str) -> JsValue {
         }),
     );
 
+    // Stand des Servers zu den Nachrichten des Moduls: stand(neu) → Promise<string> mit
+    // {<Nachrichtenart>: …} bzw. "null"; neu = true holt vorher die Startdatei.
+    let s = st.clone();
+    let mm = m.clone();
+    set_method(
+        &host,
+        "stand",
+        Closure::new(move |neu: JsValue, _: JsValue, _: JsValue| {
+            let s = s.clone();
+            let mm = mm.clone();
+            let neu = neu.as_bool() == Some(true);
+            future_to_promise(async move {
+                if neu {
+                    ablauf::refresh_start(&s).await;
+                }
+                let v = s.borrow().start.as_ref().and_then(|x| x.stand.get(&mm).cloned()).unwrap_or(serde_json::Value::Null);
+                Ok(JsValue::from_str(&v.to_string()))
+            })
+            .into()
+        }),
+    );
+
     host.into()
 }
 

@@ -231,6 +231,9 @@ pub struct Start {
     pub hinweise: Vec<serde_json::Value>,
     #[serde(default)]
     pub geraet: Option<Geraet>,
+    /// Stand für Module ohne Dataset: Modul → Nachrichtenart → Antwort des Servers (null = kein Stand)
+    #[serde(default)]
+    pub stand: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
