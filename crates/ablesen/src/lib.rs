@@ -11,7 +11,7 @@
 
 mod logic;
 
-use logic::{Ablesung, Ausgang, Befund, Punkt, Rundgang, Zustand};
+use logic::{Ablesung, Ausgang, Befund, Foto, Punkt, Rundgang, Zustand};
 use modulhilfe::{b64, call, foto};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -26,13 +26,8 @@ const BILD_PX: u32 = 1600;
 const BILD_Q: f64 = 0.8;
 const MAX_FOTOS: usize = 4;
 const SPEICHER: &str = "ablesungen";
-
-struct Foto {
-    name: String,
-    /// Base64
-    inhalt: String,
-    vorschau: String,
-}
+/// aufgeklappte Gebäude (Namen)
+const SPEICHER_OFFEN: &str = "aufgeklappt";
 
 /// Eingaben zum offenen Zähler; überstehen das Neuzeichnen.
 #[derive(Default)]
@@ -53,6 +48,8 @@ struct App {
     rundgang: Option<Rundgang>,
     eigene: Vec<Ablesung>,
     ausgang: Vec<Ausgang>,
+    /// aufgeklappte Gebäude, auf dem Gerät gemerkt
+    aufgeklappt: Vec<String>,
     /// offener Messpunkt; None = Liste
     offen: Option<String>,
     eingabe: Eingabe,
@@ -75,6 +72,7 @@ pub async fn mount_ablesen(host: JsValue, root: HtmlElement) -> Result<(), JsVal
         rundgang: None,
         eigene: Vec::new(),
         ausgang: Vec::new(),
+        aufgeklappt: Vec::new(),
         offen: None,
         eingabe: Eingabe::default(),
         datum: String::new(),
@@ -83,6 +81,10 @@ pub async fn mount_ablesen(host: JsValue, root: HtmlElement) -> Result<(), JsVal
         fehler: false,
         beschaeftigt: false,
     }));
+    let host = app.borrow().host.clone();
+    if let Ok(v) = call(&host, "store_get", &[JsValue::from_str(SPEICHER_OFFEN)]).await {
+        app.borrow_mut().aufgeklappt = v.as_string().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    }
     install_listeners(&app)?;
     laden(&app, false).await;
     Ok(())
@@ -155,6 +157,7 @@ fn install_listeners(app: &Shared) -> Result<(), JsValue> {
         match act.as_str() {
             "oeffnen" => oeffnen(&a, el.get_attribute("data-id")),
             "liste" => oeffnen(&a, None),
+            "gruppe" => umklappen(&a, el.get_attribute("data-name").unwrap_or_default()),
             "weg" => {
                 let i: usize = el.get_attribute("data-i").and_then(|x| x.parse().ok()).unwrap_or(usize::MAX);
                 let mut x = a.borrow_mut();
@@ -214,6 +217,24 @@ fn closest_action(ev: &Event) -> Option<web_sys::Element> {
     target.closest("[data-act]").ok().flatten()
 }
 
+/// Gebäude auf- bzw. zuklappen; das Gerät merkt es sich.
+fn umklappen(app: &Shared, name: String) {
+    let (host, json) = {
+        let mut a = app.borrow_mut();
+        match a.aufgeklappt.iter().position(|x| *x == name) {
+            Some(i) => {
+                a.aufgeklappt.remove(i);
+            }
+            None => a.aufgeklappt.push(name),
+        }
+        paint(&mut a);
+        (a.host.clone(), serde_json::to_string(&a.aufgeklappt).unwrap_or_default())
+    };
+    spawn_local(async move {
+        let _ = call(&host, "store_put", &[JsValue::from_str(SPEICHER_OFFEN), JsValue::from_str(&json)]).await;
+    });
+}
+
 fn oeffnen(app: &Shared, id: Option<String>) {
     let mut a = app.borrow_mut();
     if a.datum.is_empty() {
@@ -241,7 +262,7 @@ async fn fotos_lesen(app: Shared, files: Vec<web_sys::File>) {
             Ok((gross, klein)) => {
                 let mut a = app.borrow_mut();
                 let name = format!("zaehler-{}-{}.jpg", a.offen.clone().unwrap_or_default().to_lowercase(), a.eingabe.fotos.len() + 1);
-                a.eingabe.fotos.push(Foto { name, inhalt: b64(&gross), vorschau: format!("data:image/jpeg;base64,{}", b64(&klein)) });
+                a.eingabe.fotos.push(Foto { name, inhalt: b64(&gross), aufgenommen: ortszeit(&js_sys::Date::new(&JsValue::from_f64(f.last_modified()))), vorschau: format!("data:image/jpeg;base64,{}", b64(&klein)) });
             }
             Err(e) => fehler.push(e),
         }
@@ -311,8 +332,8 @@ async fn senden(app: Shared, bestaetigt: bool) {
                 return;
             }
         };
-        let fotos: Vec<(String, String)> = if foto_moeglich(&a) { a.eingabe.fotos.iter().map(|f| (f.name.clone(), f.inhalt.clone())).collect() } else { Vec::new() };
-        let json = logic::nachricht(&p, &a.eingabe.datum, &uhrzeit(), &a.eingabe.art, &staende, &a.eingabe.bemerkung, &fotos);
+        let fotos: &[Foto] = if foto_moeglich(&a) { &a.eingabe.fotos } else { &[] };
+        let json = logic::nachricht(&p, &a.eingabe.datum, &uhrzeit(), &a.eingabe.art, &staende, &a.eingabe.bemerkung, fotos);
         a.beschaeftigt = true;
         a.status = "Wird gespeichert …".into();
         a.fehler = false;
@@ -355,13 +376,16 @@ async fn senden(app: Shared, bestaetigt: bool) {
 
 /// Tag und Uhrzeit des Geräts (Ortszeit).
 fn heute() -> String {
-    let d = js_sys::Date::new_0();
-    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
+    ortszeit(&js_sys::Date::new_0())[..10].to_string()
 }
 
 fn uhrzeit() -> String {
-    let d = js_sys::Date::new_0();
-    format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+    ortszeit(&js_sys::Date::new_0())[11..].to_string()
+}
+
+/// JJJJ-MM-TTTHH:MM
+fn ortszeit(d: &js_sys::Date) -> String {
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}", d.get_full_year(), d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes())
 }
 
 // ---------- Darstellung ----------
@@ -432,16 +456,26 @@ fn liste_html(a: &App) -> String {
     let tag = heute();
     let mut h = String::new();
     for g in &r.gebaeude {
-        let fertig = g.punkte.iter().filter(|p| logic::erledigt(p, &a.eigene, &a.ausgang, &tag)).count();
+        let fertig = |p: &&Punkt| logic::erledigt(p, &a.eigene, &a.ausgang, &tag);
+        let n = g.punkte.iter().filter(fertig).count();
+        let faellig = g.punkte.iter().filter(|p| !fertig(p) && logic::faellig(p, &tag)).count();
+        let auf = r.gebaeude.len() == 1 || a.aufgeklappt.contains(&g.name);
         h.push_str(&format!(
-            "<section><h2>{}</h2><p class=\"meta\">{fertig} von {} abgelesen</p><ul class=\"liste zaehler\">",
+            "<section class=\"gruppe\"><button class=\"gruppenkopf\" data-act=\"gruppe\" data-name=\"{}\" aria-expanded=\"{auf}\"><span class=\"pfeil\" aria-hidden=\"true\">›</span>\
+             <span class=\"titel\">{}<span class=\"meta\">{n} von {} abgelesen</span></span>{}</button>",
+            esc(&g.name),
             esc(if g.name.is_empty() { "Ohne Lage" } else { &g.name }),
-            g.punkte.len()
+            g.punkte.len(),
+            if faellig > 0 { format!("<span class=\"badge warn\">{faellig} fällig</span>") } else { String::new() }
         ));
-        for p in &g.punkte {
-            h.push_str(&zeile_html(a, p, &tag));
+        if auf {
+            h.push_str("<ul class=\"liste zaehler\">");
+            for p in &g.punkte {
+                h.push_str(&zeile_html(a, p, &tag));
+            }
+            h.push_str("</ul>");
         }
-        h.push_str("</ul></section>");
+        h.push_str("</section>");
     }
     h.push_str(knopf);
     h
@@ -529,13 +563,13 @@ fn punkt_html(a: &App, p: &Punkt) -> String {
     }
     if foto_moeglich(a) {
         h.push_str(
-            "<div class=\"dateiwahl\"><label class=\"button\">Foto aufnehmen<input type=\"file\" accept=\"image/*\" capture=\"environment\" data-act=\"dateien\" hidden></label>\
+            "<p class=\"fototitel\">Fotos zum Nachweis<span class=\"meta\">Zählernummer und Stand gut lesbar; sie liegen danach bei der Ablesung</span></p><div class=\"dateiwahl\"><label class=\"button\">Foto aufnehmen<input type=\"file\" accept=\"image/*\" capture=\"environment\" data-act=\"dateien\" hidden></label>\
              <label class=\"button\">Bild auswählen<input type=\"file\" accept=\"image/*\" multiple data-act=\"dateien\" hidden></label></div>",
         );
         if !e.fotos.is_empty() {
             h.push_str("<ul class=\"fotos\">");
             for (i, f) in e.fotos.iter().enumerate() {
-                h.push_str(&format!("<li><img alt=\"Foto {}\" src=\"{}\"><button class=\"ghost\" data-act=\"weg\" data-i=\"{i}\" aria-label=\"Foto nicht senden\">✕</button></li>", i + 1, esc(&f.vorschau)));
+                h.push_str(&format!("<li><img alt=\"Foto {}\" src=\"{}\"><span class=\"meta\">{}</span><button class=\"ghost\" data-act=\"weg\" data-i=\"{i}\" aria-label=\"Foto nicht senden\">✕</button></li>", i + 1, esc(&f.vorschau), logic::zeit_de(&f.aufgenommen)));
             }
             h.push_str("</ul>");
         }

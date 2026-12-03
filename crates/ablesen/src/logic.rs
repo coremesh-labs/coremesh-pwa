@@ -302,9 +302,26 @@ pub fn pruefen(p: &Punkt, z: &Zaehlwerk, bekannt: &[Stand], datum: &str, art: &s
     out
 }
 
+/// Ein Foto, verkleinert. Beim Verkleinern gehen die Angaben der Kamera verloren – deshalb steht
+/// der Zeitpunkt der Aufnahme (laut Gerät) daneben.
+#[derive(Debug, Clone, Default)]
+pub struct Foto {
+    pub name: String,
+    /// Base64
+    pub inhalt: String,
+    /// JJJJ-MM-TTTHH:MM, Ortszeit
+    pub aufgenommen: String,
+    pub vorschau: String,
+}
+
+/// „2026-12-31T10:15“ → „31.12.2026 10:15“
+pub fn zeit_de(z: &str) -> String {
+    format!("{} {}", datum_de(z), z.get(11..16).unwrap_or_default()).trim().to_string()
+}
+
 /// Eingabe für host.send: Bezug = Gerät (eigene Warteschlange je Zähler), Daten = die Ablesung.
 #[allow(clippy::too_many_arguments)]
-pub fn nachricht(p: &Punkt, datum: &str, zeit: &str, art: &str, staende: &[(String, f64)], bemerkung: &str, fotos: &[(String, String)]) -> String {
+pub fn nachricht(p: &Punkt, datum: &str, zeit: &str, art: &str, staende: &[(String, f64)], bemerkung: &str, fotos: &[Foto]) -> String {
     let text: Vec<String> = staende
         .iter()
         .map(|(c, w)| match p.zaehlwerke.iter().find(|z| &z.code == c) {
@@ -318,7 +335,7 @@ pub fn nachricht(p: &Punkt, datum: &str, zeit: &str, art: &str, staende: &[(Stri
             "text": format!("{} {}: {}", p.name, datum_de(datum), text.join(", ")),
             "datum": datum, "zeit": zeit, "art": art, "bemerkung": bemerkung.trim(),
             "staende": staende.iter().map(|(c, w)| json!({"zaehlwerk": c, "stand": w})).collect::<Vec<_>>(),
-            "fotos": fotos.iter().map(|(n, i)| json!({"name": n, "typ": "image/jpeg", "inhalt": i})).collect::<Vec<_>>(),
+            "fotos": fotos.iter().map(|f| json!({"name": f.name, "typ": "image/jpeg", "inhalt": f.inhalt, "aufgenommen": f.aufgenommen})).collect::<Vec<_>>(),
         }
     })
     .to_string()
@@ -425,11 +442,14 @@ mod tests {
     #[test]
     fn senden() {
         let r = rundgang();
-        let n: Value = serde_json::from_str(&nachricht(punkt(&r, "MP0001").unwrap(), "2026-12-31", "10:15", "PERIODIC", &[("1".into(), 1710.5)], " ok ", &[("z.jpg".into(), "QQ==".into())])).unwrap();
+        let n: Value = serde_json::from_str(&nachricht(punkt(&r, "MP0001").unwrap(), "2026-12-31", "10:15", "PERIODIC", &[("1".into(), 1710.5)], " ok ", &[Foto { name: "z.jpg".into(), inhalt: "QQ==".into(), aufgenommen: "2026-12-31T10:14".into(), vorschau: "x".into() }])).unwrap();
         assert_eq!(n["bezug"]["id"], "ZA0001");
         assert_eq!(n["daten"]["text"], "Hausstrom 31.12.2026: 1.710,5 kWh");
         assert_eq!(n["daten"]["staende"][0]["stand"], 1710.5);
         assert_eq!(n["daten"]["fotos"][0]["inhalt"], "QQ==");
+        assert_eq!(n["daten"]["fotos"][0]["aufgenommen"], "2026-12-31T10:14");
+        assert!(n["daten"]["fotos"][0].get("vorschau").is_none());
+        assert_eq!(zeit_de("2026-12-31T10:14"), "31.12.2026 10:14");
         assert_eq!(n["daten"]["bemerkung"], "ok");
     }
 }
