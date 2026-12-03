@@ -6,8 +6,8 @@
 //! ABLESUNG über den Rückkanal (host.send), mit Fotos; ohne Netz wartet sie im Ausgang der Hülle.
 //! Was der Server übernommen hat, erkennt das Modul an den Ständen der nächsten Startdatei.
 //!
-//! Das Modul braucht keine Datasets. Es zeigt alle Zähler des Rundgangs – gedacht für die
-//! Verwaltung und den Hausmeister, nicht für Mieter.
+//! Das Modul braucht keine Datasets. Welche Häuser jemand sieht, legt der Server fest
+//! (Technische Objekte → Ableser): die Verwaltung alle, ein Ableser die ihm zugeordneten.
 
 mod logic;
 
