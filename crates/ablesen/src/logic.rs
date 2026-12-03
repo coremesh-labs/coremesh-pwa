@@ -117,6 +117,18 @@ pub struct Ablesung {
     pub staende: Vec<(String, f64)>,
     #[serde(default)]
     pub fotos: usize,
+    /// Nummer des neuen Zählers: Tausch – die Stände gehören dann zum neuen; "" = normale Ablesung
+    #[serde(default)]
+    pub tausch: String,
+}
+
+/// Zählertausch, vor Ort festgestellt. Kein Endstand = unbekannt, kein Anfangsstand = 0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tausch {
+    pub nummer: String,
+    pub datum: String,
+    pub ende: Vec<(String, f64)>,
+    pub anfang: Vec<(String, f64)>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -141,7 +153,8 @@ pub fn zustand(a: &Ablesung, p: Option<&Punkt>, ausgang: &[Ausgang]) -> Zustand 
         Some("abgewiesen") => return Zustand::Abgewiesen,
         _ => {}
     }
-    let da = p.is_some_and(|p| {
+    // Tausch übernommen = der Messpunkt hat ein anderes Gerät; dann fragt niemand mehr nach diesem
+    let da = a.tausch.is_empty() && p.is_some_and(|p| {
         a.staende.iter().all(|(code, wert)| {
             p.zaehlwerke
                 .iter()
@@ -157,7 +170,7 @@ pub fn zustand(a: &Ablesung, p: Option<&Punkt>, ausgang: &[Ausgang]) -> Zustand 
 
 /// Neue Ablesung merken; eine frühere für denselben Tag und dieselbe Art ist damit überholt.
 pub fn merken(liste: &mut Vec<Ablesung>, neu: Ablesung) {
-    liste.retain(|a| !(a.geraet == neu.geraet && a.datum == neu.datum && a.art == neu.art));
+    liste.retain(|a| !(a.geraet == neu.geraet && a.datum == neu.datum && a.art == neu.art && a.tausch.is_empty() == neu.tausch.is_empty()));
     liste.insert(0, neu);
 }
 
@@ -178,7 +191,7 @@ pub fn aufraeumen(liste: &mut Vec<Ablesung>, r: &Rundgang, ausgang: &[Ausgang], 
 /// Stände eines Zählwerks, neueste zuerst: Server und auf diesem Gerät Erfasstes zusammen.
 pub fn staende(p: &Punkt, z: &Zaehlwerk, eigene: &[Ablesung], ausgang: &[Ausgang]) -> Vec<Stand> {
     let mut out = z.staende.clone();
-    for a in eigene.iter().filter(|a| a.geraet == p.geraet && zustand(a, Some(p), ausgang) != Zustand::Abgewiesen) {
+    for a in eigene.iter().filter(|a| a.geraet == p.geraet && a.tausch.is_empty() && zustand(a, Some(p), ausgang) != Zustand::Abgewiesen) {
         if let Some((_, w)) = a.staende.iter().find(|(c, _)| c == &z.code) {
             out.retain(|s| !(s.am == a.datum && s.art == a.art));
             out.push(Stand { am: a.datum.clone(), art: a.art.clone(), stand: *w });
@@ -193,8 +206,16 @@ pub fn zuletzt(p: &Punkt, eigene: &[Ablesung], ausgang: &[Ausgang]) -> String {
     p.zaehlwerke.iter().filter_map(|z| staende(p, z, eigene, ausgang).first().map(|s| s.am.clone())).max().unwrap_or_default()
 }
 
+/// Gemeldeter Tausch, den der Server noch nicht übernommen hat.
+pub fn getauscht<'a>(p: &Punkt, eigene: &'a [Ablesung], ausgang: &[Ausgang]) -> Option<&'a Ablesung> {
+    eigene.iter().find(|a| a.geraet == p.geraet && !a.tausch.is_empty() && zustand(a, Some(p), ausgang) != Zustand::Abgewiesen)
+}
+
 /// In diesem Rundgang schon abgelesen?
 pub fn erledigt(p: &Punkt, eigene: &[Ablesung], ausgang: &[Ausgang], heute: &str) -> bool {
+    if getauscht(p, eigene, ausgang).is_some() {
+        return true;
+    }
     let l = zuletzt(p, eigene, ausgang);
     !l.is_empty() && tage(&l, heute) <= RUNDGANG_TAGE
 }
@@ -279,7 +300,7 @@ pub fn pruefen(p: &Punkt, z: &Zaehlwerk, bekannt: &[Stand], datum: &str, art: &s
             out.push(Befund::Frage(format!("{}: kleiner als {} vom {} – ist das Zählwerk über die Null gelaufen?", z.name, fmt(v.stand), datum_de(&v.am))));
         } else if d < 0.0 {
             out.push(Befund::Fehler(format!(
-                "{}: kleiner als {} vom {}. Bitte noch einmal ablesen und die Zählernummer vergleichen – wurde der Zähler getauscht, trägt die Verwaltung zuerst den Tausch ein",
+                "{}: kleiner als {} vom {}. Bitte noch einmal ablesen und die Zählernummer vergleichen",
                 z.name,
                 fmt(v.stand),
                 datum_de(&v.am)
@@ -297,6 +318,39 @@ pub fn pruefen(p: &Punkt, z: &Zaehlwerk, bekannt: &[Stand], datum: &str, art: &s
     if z.ueberlauf == 0.0 {
         if let Some(n) = bekannt.iter().rev().filter(andere).find(|s| s.am.as_str() > datum && s.stand < wert) {
             out.push(Befund::Fehler(format!("{}: größer als {} vom {}", z.name, fmt(n.stand), datum_de(&n.am))));
+        }
+    }
+    out
+}
+
+/// Tausch prüfen; `neu` = heutige Stände des neuen Zählers, abgelesen am `datum`.
+pub fn tausch_pruefen(p: &Punkt, t: &Tausch, eigene: &[Ablesung], ausgang: &[Ausgang], datum: &str, art: &str, neu: &[(String, f64)]) -> Vec<Befund> {
+    let mut out = Vec::new();
+    let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
+    if norm(&t.nummer).is_empty() {
+        out.push(Befund::Fehler("Nummer des neuen Zählers fehlt".into()));
+    } else if p.nummern.split_whitespace().any(|n| norm(n) == norm(&t.nummer)) {
+        out.push(Befund::Fehler(format!("{} ist die Nummer des bisherigen Zählers", t.nummer)));
+    }
+    if t.datum.is_empty() || t.datum.as_str() > datum {
+        out.push(Befund::Fehler("Tag des Tauschs fehlt oder liegt nach der Ablesung".into()));
+        return out;
+    }
+    let letzte = zuletzt(p, eigene, ausgang);
+    if t.datum < letzte {
+        out.push(Befund::Fehler(format!("Der Tausch kann nicht vor der letzten Ablesung vom {} liegen", datum_de(&letzte))));
+        return out;
+    }
+    let wert = |l: &[(String, f64)], c: &str| l.iter().find(|x| x.0 == c).map(|x| x.1);
+    for z in &p.zaehlwerke {
+        match wert(&t.ende, &z.code) {
+            Some(w) => out.extend(pruefen(p, z, &staende(p, z, eigene, ausgang), &t.datum, "", w)),
+            None if letzte.is_empty() => {}
+            None => out.push(Befund::Frage(format!("{}: ohne Endstand des alten Zählers fehlt der Verbrauch seit dem {}", z.name, datum_de(&letzte)))),
+        }
+        if let Some(w) = wert(neu, &z.code) {
+            let start = Stand { am: t.datum.clone(), art: String::new(), stand: wert(&t.anfang, &z.code).unwrap_or(0.0) };
+            out.extend(pruefen(p, z, &[start], datum, art, w));
         }
     }
     out
@@ -321,7 +375,7 @@ pub fn zeit_de(z: &str) -> String {
 
 /// Eingabe für host.send: Bezug = Gerät (eigene Warteschlange je Zähler), Daten = die Ablesung.
 #[allow(clippy::too_many_arguments)]
-pub fn nachricht(p: &Punkt, datum: &str, zeit: &str, art: &str, staende: &[(String, f64)], bemerkung: &str, fotos: &[Foto]) -> String {
+pub fn nachricht(p: &Punkt, datum: &str, zeit: &str, art: &str, staende: &[(String, f64)], bemerkung: &str, fotos: &[Foto], tausch: Option<&Tausch>) -> String {
     let text: Vec<String> = staende
         .iter()
         .map(|(c, w)| match p.zaehlwerke.iter().find(|z| &z.code == c) {
@@ -329,16 +383,21 @@ pub fn nachricht(p: &Punkt, datum: &str, zeit: &str, art: &str, staende: &[(Stri
             None => format!("{w}"),
         })
         .collect();
-    json!({
+    let liste = |l: &[(String, f64)]| l.iter().map(|(c, w)| json!({"zaehlwerk": c, "stand": w})).collect::<Vec<_>>();
+    let mut n = json!({
         "bezug": {"art": "ZAEHLER", "id": p.geraet},
         "daten": {
             "text": format!("{} {}: {}", p.name, datum_de(datum), text.join(", ")),
             "datum": datum, "zeit": zeit, "art": art, "bemerkung": bemerkung.trim(),
-            "staende": staende.iter().map(|(c, w)| json!({"zaehlwerk": c, "stand": w})).collect::<Vec<_>>(),
+            "staende": liste(staende),
             "fotos": fotos.iter().map(|f| json!({"name": f.name, "typ": "image/jpeg", "inhalt": f.inhalt, "aufgenommen": f.aufgenommen})).collect::<Vec<_>>(),
         }
-    })
-    .to_string()
+    });
+    if let Some(t) = tausch {
+        n["daten"]["tausch"] = json!({"nummer": t.nummer.trim(), "datum": t.datum, "ende": liste(&t.ende), "anfang": liste(&t.anfang)});
+        n["daten"]["text"] = json!(format!("{} getauscht am {}, neue Nummer {}: {}", p.name, datum_de(&t.datum), t.nummer.trim(), text.join(", ")));
+    }
+    n.to_string()
 }
 
 /// Tage von a bis b (JJJJ-MM-TT…); nicht lesbar = 0.
@@ -415,7 +474,7 @@ mod tests {
     #[test]
     fn verlauf() {
         let mut r = rundgang();
-        let a = |msg: &str, w: f64| Ablesung { msg: msg.into(), geraet: "ZA0001".into(), datum: "2026-12-31".into(), art: "PERIODIC".into(), staende: vec![("1".into(), w)], fotos: 1 };
+        let a = |msg: &str, w: f64| Ablesung { msg: msg.into(), geraet: "ZA0001".into(), datum: "2026-12-31".into(), art: "PERIODIC".into(), staende: vec![("1".into(), w)], fotos: 1, tausch: String::new() };
         let mut l = vec![];
         merken(&mut l, a("m1", 1700.0));
         merken(&mut l, a("m2", 1710.0));
@@ -442,7 +501,8 @@ mod tests {
     #[test]
     fn senden() {
         let r = rundgang();
-        let n: Value = serde_json::from_str(&nachricht(punkt(&r, "MP0001").unwrap(), "2026-12-31", "10:15", "PERIODIC", &[("1".into(), 1710.5)], " ok ", &[Foto { name: "z.jpg".into(), inhalt: "QQ==".into(), aufgenommen: "2026-12-31T10:14".into(), vorschau: "x".into() }])).unwrap();
+        let n: Value = serde_json::from_str(&nachricht(punkt(&r, "MP0001").unwrap(), "2026-12-31", "10:15", "PERIODIC", &[("1".into(), 1710.5)], " ok ", &[Foto { name: "z.jpg".into(), inhalt: "QQ==".into(), aufgenommen: "2026-12-31T10:14".into(), vorschau: "x".into() }], None)).unwrap();
+        assert!(n["daten"].get("tausch").is_none());
         assert_eq!(n["bezug"]["id"], "ZA0001");
         assert_eq!(n["daten"]["text"], "Hausstrom 31.12.2026: 1.710,5 kWh");
         assert_eq!(n["daten"]["staende"][0]["stand"], 1710.5);
@@ -451,5 +511,33 @@ mod tests {
         assert!(n["daten"]["fotos"][0].get("vorschau").is_none());
         assert_eq!(zeit_de("2026-12-31T10:14"), "31.12.2026 10:14");
         assert_eq!(n["daten"]["bemerkung"], "ok");
+    }
+
+    #[test]
+    fn zaehlertausch() {
+        let mut r = rundgang();
+        r.gebaeude[0].punkte[0].nummern = "Zählernummer 1FAUST0815".into();
+        let p = punkt(&r, "MP0001").unwrap();
+        let t = Tausch { nummer: "2MEPHISTO".into(), datum: "2026-03-01".into(), ende: vec![("1".into(), 1420.0)], anfang: vec![] };
+        let pr = |t: &Tausch, w: f64| tausch_pruefen(p, t, &[], &[], "2026-03-10", "PERIODIC", &[("1".into(), w)]);
+        assert!(pr(&t, 9.0).is_empty());
+        let fehler = |t: Tausch, w: f64| pr(&t, w).iter().any(|b| matches!(b, Befund::Fehler(_)));
+        assert!(fehler(Tausch { nummer: " ".into(), ..t.clone() }, 9.0));
+        assert!(fehler(Tausch { nummer: "1faust-0815".into(), ..t.clone() }, 9.0));
+        assert!(fehler(Tausch { datum: "2026-03-11".into(), ..t.clone() }, 9.0));
+        assert!(fehler(Tausch { datum: "2025-06-01".into(), ..t.clone() }, 9.0));
+        assert!(fehler(Tausch { ende: vec![("1".into(), 1300.0)], ..t.clone() }, 9.0));
+        assert!(fehler(Tausch { anfang: vec![("1".into(), 10.0)], ..t.clone() }, 9.0));
+        assert!(matches!(&pr(&Tausch { ende: vec![], ..t.clone() }, 9.0)[..], [Befund::Frage(x)] if x.contains("ohne Endstand")));
+        let n: Value = serde_json::from_str(&nachricht(p, "2026-03-10", "10:15", "PERIODIC", &[("1".into(), 9.0)], "", &[], Some(&t))).unwrap();
+        assert_eq!(n["bezug"]["id"], "ZA0001");
+        assert_eq!(n["daten"]["tausch"]["ende"][0]["stand"], 1420.0);
+        assert_eq!(n["daten"]["text"], "Hausstrom getauscht am 01.03.2026, neue Nummer 2MEPHISTO: 9,0 kWh");
+        // gemeldet: erledigt, aber kein Stand des alten Zählers
+        let l = vec![Ablesung { msg: "m1".into(), geraet: "ZA0001".into(), datum: "2026-03-10".into(), art: "PERIODIC".into(), staende: vec![("1".into(), 9.0)], fotos: 0, tausch: "2MEPHISTO".into() }];
+        assert_eq!(zustand(&l[0], Some(p), &[]), Zustand::Gesendet);
+        assert!(erledigt(p, &l, &[], "2026-03-11") && staende(p, &p.zaehlwerke[0], &l, &[])[0].stand == 1366.0);
+        let weg = vec![Ausgang { id: "m1".into(), status: "abgewiesen".into(), fehler: "x".into() }];
+        assert!(getauscht(p, &l, &weg).is_none());
     }
 }

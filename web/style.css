@@ -364,16 +364,18 @@ body:has(.detail, .vg .vorschau) { overflow: hidden; }
 /* Modul „Ablesen“ */
 .ablesen-modul .status.gut { background: var(--ok-bg); color: var(--ok); }
 .ablesen-modul h2 { margin-bottom: 2px; }
-.ablesen-modul .gruppenkopf { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; padding: 6px 0; border: none; background: transparent; }
-.ablesen-modul .gruppenkopf .titel { flex: 1; min-width: 0; font-size: 1.15rem; font-weight: 600; overflow-wrap: anywhere; }
-.ablesen-modul .gruppenkopf .meta { display: block; font-weight: 400; }
-.ablesen-modul .pfeil { font-size: 1.5rem; line-height: 1; color: var(--muted); transition: transform .15s; }
-.ablesen-modul [aria-expanded=true] .pfeil { transform: rotate(90deg); }
-.ablesen-modul .gruppe .liste { margin-top: 10px; }
 .ablesen-modul .fototitel { margin: 0 0 6px; }
 .ablesen-modul .fototitel .meta { display: block; }
 .ablesen-modul .zaehler .zeile { width: 100%; text-align: left; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 12px 14px; border: none; border-radius: 0; background: transparent; }
 .ablesen-modul .zaehler .zeile .meta { flex-basis: 100%; overflow-wrap: anywhere; }
+.ablesen-modul .zaehler .haus { flex-wrap: nowrap; align-items: center; gap: 12px; padding: 16px 14px; }
+.ablesen-modul .haus .titel { flex: 1; min-width: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.ablesen-modul .haus .meta { display: block; }
+.ablesen-modul .pfeil { font-size: 1.5rem; line-height: 1; color: var(--muted); }
+.ablesen-modul fieldset { border: 1px solid var(--line); border-radius: var(--radius); margin: 0 0 14px; padding: 10px 12px; min-width: 0; }
+.ablesen-modul legend { font-weight: 600; padding: 0 6px; }
+.ablesen-modul .knoepfe { margin: 12px 0; }
+.ablesen-modul .liste.zaehler { background: var(--card); border-radius: var(--radius); }
 .ablesen-modul .badge { width: auto; flex: none; }
 .ablesen-modul .angaben { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 14px; }
 .ablesen-modul .angaben dt { color: var(--muted); margin: 0; }
