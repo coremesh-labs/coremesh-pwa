@@ -360,3 +360,31 @@ body:has(.detail, .vg .vorschau) { overflow: hidden; }
 .melden-modul .knoepfe button, .melden-modul .lage button { width: auto; }
 .melden-modul .archiv { margin-top: 20px; }
 .melden-modul .archiv summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+
+/* Modul „Ablesen“ */
+.ablesen-modul .status.gut { background: var(--ok-bg); color: var(--ok); }
+.ablesen-modul h2 { margin-bottom: 2px; }
+.ablesen-modul section > .meta { margin: 0 0 8px; }
+.ablesen-modul .zaehler .zeile { width: 100%; text-align: left; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 12px 14px; border: none; border-radius: 0; background: transparent; }
+.ablesen-modul .zaehler .zeile .meta { flex-basis: 100%; overflow-wrap: anywhere; }
+.ablesen-modul .badge { width: auto; flex: none; }
+.ablesen-modul .angaben { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 14px; }
+.ablesen-modul .angaben dt { color: var(--muted); margin: 0; }
+.ablesen-modul .zaehler li + li { border-top: 1px solid var(--line); }
+.ablesen-modul .angaben dd { margin: 0; overflow-wrap: anywhere; }
+.ablesen-modul .anmerkung label { display: block; margin: 0 0 12px; }
+.ablesen-modul .anmerkung input:not([type=file]), .ablesen-modul .anmerkung select { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-top: 4px; background: var(--card); color: inherit; }
+.ablesen-modul .stand { display: flex; align-items: center; gap: 10px; }
+.ablesen-modul .anmerkung .stand input { font-size: 1.6rem; text-align: right; font-variant-numeric: tabular-nums; flex: 1; min-width: 0; }
+.ablesen-modul .paar { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.ablesen-modul .paar label { min-width: 0; }
+.ablesen-modul .dateiwahl { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.ablesen-modul .anmerkung label.button { display: inline-block; margin: 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; background: var(--bg); }
+.ablesen-modul .fotos { list-style: none; padding: 0; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 10px; }
+.ablesen-modul .fotos li { display: flex; align-items: flex-start; border: none; padding: 0; background: transparent; }
+.ablesen-modul .fotos img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; }
+.ablesen-modul .fotos button, .ablesen-modul .knoepfe button { width: auto; }
+.ablesen-modul .nachfrage { padding: 10px 12px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn); }
+.ablesen-modul .nachfrage p { margin: 0; }
+.ablesen-modul .nachfrage ul { margin: 6px 0 10px; padding-left: 1.2em; }
+.ablesen-modul .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
