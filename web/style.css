@@ -397,3 +397,33 @@ body:has(.detail, .vg .vorschau) { overflow: hidden; }
 .ablesen-modul .nachfrage p { margin: 0; }
 .ablesen-modul .nachfrage ul { margin: 6px 0 10px; padding-left: 1.2em; }
 .ablesen-modul .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Modul „Übergabe“ (baut auf „Ablesen“ auf) */
+.uebergabe-modul .liste.zaehler { margin: 0 0 14px; }
+.uebergabe-modul .haus .titel { font-size: 1rem; }
+.uebergabe-modul .haus .titel strong { font-weight: 600; }
+.uebergabe-modul .versand { margin: 10px 0 14px; }
+.uebergabe-modul .versand p { margin: 0 0 6px; }
+.uebergabe-modul .bauteil { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin: 0 0 12px; }
+.uebergabe-modul .bauteil h3 { margin: 0 0 4px; font-size: 1.05rem; }
+.uebergabe-modul .bauteil p.meta { margin: 0 0 6px; }
+.uebergabe-modul .bauteil .liste.zaehler { border: 1px solid var(--line); margin: 10px 0 0; }
+.uebergabe-modul label { display: block; margin: 0 0 12px; }
+.uebergabe-modul label .meta { display: block; }
+.uebergabe-modul input:not([type=file]):not([type=checkbox]), .uebergabe-modul select, .uebergabe-modul textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 6px; margin-top: 4px; background: var(--bg); color: var(--fg); }
+.uebergabe-modul .wahl { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.uebergabe-modul .chip { width: auto; min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 22px; background: var(--bg); color: var(--fg); font: inherit; }
+.uebergabe-modul .chip.an { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.uebergabe-modul .chip.an.mangel { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); font-weight: 600; }
+.uebergabe-modul .bausteine { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); margin: 0 0 14px; padding: 0; }
+.uebergabe-modul .bausteine li { border: none; padding: 0; background: transparent; }
+.uebergabe-modul .bausteine li + li { border-top: 1px solid var(--line); }
+.uebergabe-modul .bausteine .zeile { width: 100%; text-align: left; padding: 10px 14px; border: none; border-radius: 0; background: transparent; }
+.uebergabe-modul .bausteine .zeile.an { background: var(--neu-bg); }
+.uebergabe-modul .bausteine .meta { display: block; }
+.uebergabe-modul label.button { display: inline-block; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; background: var(--bg); }
+.uebergabe-modul .fotos.reihe li { flex-basis: auto; flex-direction: column; gap: 4px; }
+.uebergabe-modul .anwesend label { display: flex; align-items: center; gap: 10px; margin: 0; min-height: 44px; }
+.uebergabe-modul .anwesend input { width: 22px; height: 22px; }
+.uebergabe-modul .status.warn { margin: 0 0 12px; }
+.uebergabe-modul [hidden] { display: none; }

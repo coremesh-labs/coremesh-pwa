@@ -1,0 +1,13 @@
+{
+  "id": "uebergabe",
+  "name": "Übergabe",
+  "version": "1.0.0",
+  "einstieg": "uebergabe.js",
+  "content_types": [],
+  "sichtarten": [],
+  "rueckkanal": [
+    "UEBERGABE",
+    "UEBERGABE_FOTO"
+  ],
+  "api": 1
+}
