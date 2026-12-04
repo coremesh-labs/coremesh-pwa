@@ -9,8 +9,10 @@
 //!
 //! Textbausteine sind Vorschläge: Text, Verantwortung und Frist lassen sich je Mangel ändern.
 
+mod druck;
 mod logic;
 
+use druck::esc;
 use logic::{Entwurf, Mangel, Protokoll, Stand};
 use modulhilfe::{b64, call, foto};
 use serde::{Deserialize, Serialize};
@@ -55,6 +57,7 @@ enum Ansicht {
     /// Kennung des Mangels
     Mangel(String),
     Weiteres,
+    Druck,
 }
 
 struct App {
@@ -274,6 +277,7 @@ fn klick(app: &Shared, act: &str, attr: &dyn Fn(&str) -> String) {
                     "pruefliste" => Ansicht::Pruefliste,
                     "maengel" => Ansicht::Maengel,
                     "weiteres" => Ansicht::Weiteres,
+                    "druck" => Ansicht::Druck,
                     "mangel" => {
                         a.kategorie.clear();
                         Ansicht::Mangel(id)
@@ -333,6 +337,11 @@ fn klick(app: &Shared, act: &str, attr: &dyn Fn(&str) -> String) {
             "senden" => {
                 drop(a);
                 spawn_local(senden(app.clone()));
+                return;
+            }
+            "drucken" | "datei" => {
+                drop(a);
+                spawn_local(drucken(app.clone(), act == "datei"));
                 return;
             }
             "aktualisieren" => {
@@ -627,6 +636,67 @@ async fn senden(app: Shared) {
     speichern(&app, false).await;
 }
 
+/// Drucken (oder als HTML-Datei speichern): vorher geht die Erfassung an die Verwaltung, damit dort
+/// dieselbe Fassung liegt wie auf dem Papier – ohne Netz später von selbst.
+async fn drucken(app: Shared, als_datei: bool) {
+    let offen = {
+        let a = app.borrow();
+        aktuelle_id(&a).and_then(|id| a.entwuerfe.get(id)).is_some_and(|e| e.geaendert && !e.leer())
+    };
+    if offen {
+        senden(app.clone()).await;
+    }
+    let datei = {
+        let mut a = app.borrow_mut();
+        if a.fehler && offen {
+            return; // Meldung steht da
+        }
+        let Some((_, p)) = aktuell(&a) else { return };
+        let fassung = fassung(&a, &p);
+        let html = druck::datei(&p, a.stand.as_ref().unwrap_or(&Stand::default()), &zeit_de(&fassung));
+        if let Some(e) = entwurf(&mut a) {
+            e.gedruckt = fassung;
+        }
+        paint(&mut a);
+        (format!("{}.html", p.id), html)
+    };
+    speichern(&app, false).await;
+    let r = if als_datei { herunterladen(&datei.0, &datei.1) } else { web_sys::window().ok_or(JsValue::NULL).and_then(|w| w.print()) };
+    match r {
+        Err(_) => melde(&app, "Drucken ist hier nicht möglich. Bitte „Als HTML-Datei speichern“ und die Datei im Browser öffnen.", true),
+        Ok(()) if als_datei => melde(&app, &format!("{} liegt unter „Downloads“. Im Browser öffnen und dort drucken.", datei.0), false),
+        Ok(()) => {}
+    }
+}
+
+fn herunterladen(name: &str, html: &str) -> Result<(), JsValue> {
+    let doc = web_sys::window().and_then(|w| w.document()).ok_or(JsValue::NULL)?;
+    let opt = web_sys::BlobPropertyBag::new();
+    opt.set_type("text/html");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&js_sys::Array::of1(&JsValue::from_str(html)), &opt)?;
+    let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.unchecked_into();
+    // die Adresse bleibt bis zum Schließen gültig; sofort freigegeben bricht Android den Download ab
+    a.set_href(&web_sys::Url::create_object_url_with_blob(&blob)?);
+    a.set_download(name);
+    a.click();
+    Ok(())
+}
+
+/// Fassung, die gerade zu sehen ist (ISO); leer = noch nichts erfasst.
+fn fassung(a: &App, p: &Protokoll) -> String {
+    let gesendet = a.entwuerfe.get(&p.id).map(|e| e.gesendet.clone()).unwrap_or_default();
+    gesendet.max(p.uebernommen.clone())
+}
+
+/// ISO → TT.MM.JJJJ HH:MM (Ortszeit); leer bleibt leer.
+fn zeit_de(iso: &str) -> String {
+    if iso.is_empty() {
+        return String::new();
+    }
+    let t = ortszeit(&js_sys::Date::new(&JsValue::from_str(iso)));
+    format!("{} {}", logic::datum_de(&t), t.get(11..16).unwrap_or_default())
+}
+
 /// JJJJ-MM-TTTHH:MM (Ortszeit des Geräts)
 fn ortszeit(d: &js_sys::Date) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}", d.get_full_year(), d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes())
@@ -639,10 +709,6 @@ fn melde(app: &Shared, msg: &str, fehler: bool) {
     a.status = msg.to_string();
     a.fehler = fehler;
     paint(&mut a);
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 fn paint(a: &mut App) {
@@ -659,6 +725,7 @@ fn paint(a: &mut App) {
             Ansicht::Maengel => maengel_html(a, &p),
             Ansicht::Mangel(id) => mangel_html(a, &p, id),
             Ansicht::Weiteres => weiteres_html(a, &p),
+            Ansicht::Druck => druck_html(a, &p),
         },
         _ => liste_html(a),
     });
@@ -734,6 +801,7 @@ fn protokoll_html(a: &App, p: &Protokoll) -> String {
     h.push_str(&oeffner("pruefliste", "", "Schlüssel und Prüfliste", "", &marke(p.pruefpunkte.iter().filter(|c| !c.wert.is_empty()).count(), p.pruefpunkte.len())));
     h.push_str(&oeffner("maengel", "", "Alle Mängel", "mit Verantwortung und Frist", &format!("<span class=\"badge\">{}</span>", p.maengel.len())));
     h.push_str(&oeffner("weiteres", "", "Anwesende, Vereinbarungen, weitere Fotos", "", ""));
+    h.push_str(&oeffner("druck", "", "Drucken", "zum Unterschreiben vor Ort", ""));
     h.push_str("</ul>");
     if raeume.is_empty() {
         h.push_str("<p class=\"hinweis\">Das Protokoll hat noch keine Räume. Im Programm am Protokoll „Räume, Zähler und Teilnehmer übernehmen“ wählen, dann hier aktualisieren.</p>");
@@ -760,6 +828,9 @@ fn versand_html(a: &App, p: &Protokoll) -> String {
             _ => "Gesendet, noch nicht übernommen.".into(),
         };
         h.push_str(&format!("<p class=\"hinweis\">{}</p>", esc(&t)));
+    }
+    if e.geaendert && !e.gedruckt.is_empty() {
+        h.push_str("<p class=\"status warn\">Seit dem Ausdruck geändert. Vor der Unterschrift bitte neu drucken.</p>");
     }
     let warten = a.bilder.get(&p.id).map(|b| b.values().filter(|b| status(&b.msg).is_some_and(|x| x.status == "wartet")).count()).unwrap_or(0);
     let abgewiesen = a.bilder.get(&p.id).map(|b| b.iter().filter(|(_, b)| status(&b.msg).is_some_and(|x| x.status == "abgewiesen")).map(|(n, _)| n.to_string()).collect::<Vec<_>>()).unwrap_or_default();
@@ -1020,6 +1091,24 @@ fn pruefliste_html(p: &Protokoll) -> String {
         }
         h.push_str(&format!("<label>Bemerkung<input data-f=\"c.bemerkung\" data-k=\"{k}\" autocomplete=\"off\" value=\"{}\"></label></section>", esc(&c.bemerkung)));
     }
+    h
+}
+
+fn druck_html(a: &App, p: &Protokoll) -> String {
+    let leer = Stand::default();
+    let geaendert = a.entwuerfe.get(&p.id).is_some_and(|e| e.geaendert);
+    let sperre = if a.beschaeftigt { " disabled" } else { "" };
+    let mut h = zurueck("Übersicht");
+    let offen = logic::offen(p);
+    if !offen.is_empty() {
+        h.push_str(&format!("<p class=\"status warn\">Noch offen: {}</p>", esc(&offen.join(" · "))));
+    }
+    h.push_str(&format!("<p class=\"knoepfe\"><button class=\"primary\" data-act=\"drucken\"{sperre}>Drucken</button> <button class=\"ghost\" data-act=\"datei\"{sperre}>Als HTML-Datei speichern</button></p>"));
+    if geaendert {
+        h.push_str("<p class=\"meta\">Die Erfassung geht dabei auch an die Verwaltung, ohne Netz später von selbst.</p>");
+    }
+    let fassung = if geaendert { String::new() } else { zeit_de(&fassung(a, p)) };
+    h.push_str(&format!("<style>{}</style><div class=\"papier\">{}</div>", druck::CSS, druck::blatt(p, a.stand.as_ref().unwrap_or(&leer), &fassung)));
     h
 }
 

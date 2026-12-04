@@ -427,3 +427,9 @@ body:has(.detail, .vg .vorschau) { overflow: hidden; }
 .uebergabe-modul .anwesend input { width: 22px; height: 22px; }
 .uebergabe-modul .status.warn { margin: 0 0 12px; }
 .uebergabe-modul [hidden] { display: none; }
+.uebergabe-modul .papier { background: #fff; border: 1px solid var(--line); padding: 16px; overflow-x: auto; }
+/* Ausdruck: nur das Protokoll, ohne die Oberfläche darum */
+@media print {
+  html:has(.druck), :has(> .druck), :has(.druck) { display: block !important; background: #fff !important; border: none !important; box-shadow: none !important; margin: 0 !important; padding: 0 !important; max-width: none !important; min-height: 0 !important; overflow: visible !important; }
+  body:has(.druck) :not(:has(.druck), .druck, .druck *) { display: none !important; }
+}

@@ -78,6 +78,11 @@ pub struct Protokoll {
     pub foto_nr: i64,
     /// der Server kann Fotos ablegen
     pub foto: bool,
+    /// für den Ausdruck: Mietobjekt, Vertrag …; Ort, Einleitung, Schluss
+    pub kopf: Vec<(String, String)>,
+    pub ort: String,
+    pub einleitung: String,
+    pub schluss: String,
     pub zeilen: Vec<Zeile>,
     pub zaehler: Vec<Zaehler>,
     pub pruefpunkte: Vec<Pruefpunkt>,
@@ -144,6 +149,8 @@ pub struct Teilnehmer {
     pub name: String,
     pub rolle: String,
     pub anwesend: bool,
+    pub unterschreibt: bool,
+    pub hinweis: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -200,6 +207,8 @@ pub struct Entwurf {
     /// zuletzt gesendete Fassung und ihre Nachricht
     pub gesendet: String,
     pub msg: String,
+    /// gedruckte Fassung
+    pub gedruckt: String,
 }
 
 impl Entwurf {
@@ -259,7 +268,7 @@ pub fn abgleich(e: &mut Entwurf, p: &Protokoll) -> bool {
     }
     // ohne Beschreibung ging ein Mangel nicht mit: er bleibt hier
     let maengel: BTreeMap<_, _> = std::mem::take(&mut e.maengel).into_iter().filter(|(_, m)| m.text.trim().is_empty()).collect();
-    *e = Entwurf { maengel, titel: std::mem::take(&mut e.titel), foto_nr: e.foto_nr, gesendet: std::mem::take(&mut e.gesendet), msg: std::mem::take(&mut e.msg), ..Default::default() };
+    *e = Entwurf { maengel, titel: std::mem::take(&mut e.titel), foto_nr: e.foto_nr, gesendet: std::mem::take(&mut e.gesendet), msg: std::mem::take(&mut e.msg), gedruckt: std::mem::take(&mut e.gedruckt), ..Default::default() };
     true
 }
 
