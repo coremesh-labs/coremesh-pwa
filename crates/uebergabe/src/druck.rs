@@ -84,7 +84,7 @@ pub fn blatt(p: &Protokoll, s: &Stand, fassung: &str) -> String {
             let stand = z.stand.map(|v| format!("<b>{}</b> {}", zahl_de(v), esc(&z.einheit))).unwrap_or_else(|| if z.bemerkung.is_empty() { "nicht abgelesen".into() } else { String::new() });
             let zusatz = mit_fotos(&z.bemerkung, &z.fotos);
             let trenner = if stand.is_empty() || zusatz.is_empty() { "" } else { "<br>" };
-            h.push_str(&format!("<tr><td>{}</td><td>{}</td><td class=\"z\">{letzter}</td><td class=\"z\">{stand}{trenner}{zusatz}</td></tr>", esc(&z.name), esc(&z.nummer)));
+            h.push_str(&format!("<tr><td>{}</td><td>{}</td><td class=\"z\">{letzter}</td><td class=\"z\">{stand}{trenner}{zusatz}</td></tr>", esc(&z.name), esc(&z.nummer_text())));
         }
         h.push_str("</tbody></table>");
     }
