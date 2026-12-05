@@ -52,6 +52,7 @@ enum Ansicht {
     Protokoll(String),
     Raum(String),
     Zaehler,
+    ZaehlerNeu,
     Pruefliste,
     Maengel,
     /// Kennung des Mangels
@@ -274,6 +275,7 @@ fn klick(app: &Shared, act: &str, attr: &dyn Fn(&str) -> String) {
                     }
                     "raum" => Ansicht::Raum(id),
                     "zaehler" => Ansicht::Zaehler,
+                    "zaehler-neu" => Ansicht::ZaehlerNeu,
                     "pruefliste" => Ansicht::Pruefliste,
                     "maengel" => Ansicht::Maengel,
                     "weiteres" => Ansicht::Weiteres,
@@ -306,6 +308,30 @@ fn klick(app: &Shared, act: &str, attr: &dyn Fn(&str) -> String) {
                     zeile_aendern(&mut a, z, |x| x.zustand = wert.clone());
                 }
             }
+            "nummer-art" => {
+                let (punkt, art) = (attr("data-k"), attr("data-w"));
+                punkt_aendern(&mut a, &punkt, |z| z.nummer_art = if z.nummer_art == art { String::new() } else { art.clone() });
+            }
+            "zaehler-weg" => {
+                let punkt = attr("data-k");
+                if let Some(e) = entwurf(&mut a) {
+                    e.zaehler.retain(|_, z| z.punkt != punkt);
+                    e.weg_zaehler.insert(punkt);
+                    e.geaendert = true;
+                }
+            }
+            "zaehler-dazu" => {
+                if let Err(f) = zaehler_dazu(&mut a) {
+                    // ohne neu zu zeichnen: das Formular bleibt ausgefüllt
+                    if let Some(p) = a.root.query_selector("[data-hinweis]").ok().flatten() {
+                        p.set_text_content(Some(&f));
+                        let _ = p.remove_attribute("hidden");
+                    }
+                    return;
+                }
+                zurueck_klicken(a);
+                return;
+            }
             "wert" => {
                 eingabe(&mut a, "c.wert", &attr("data-k"), &attr("data-w"));
             }
@@ -323,12 +349,7 @@ fn klick(app: &Shared, act: &str, attr: &dyn Fn(&str) -> String) {
                     e.weg.insert(id);
                     e.geaendert = true;
                 }
-                // über den Knopf, damit auch der Verlauf (Zurück-Taste) eine Ebene höher steht
-                let b = a.root.query_selector("[data-act=back]").ok().flatten().and_then(|b| b.dyn_into::<HtmlElement>().ok());
-                drop(a);
-                if let Some(b) = b {
-                    b.click();
-                }
+                zurueck_klicken(a);
                 return;
             }
             "verwerfen" => {
@@ -405,6 +426,56 @@ fn zaehler_aendern(a: &mut App, key: &str, f: impl FnOnce(&mut logic::Zaehler)) 
     }
 }
 
+/// Eine Ebene zurück über den Knopf, damit auch der Verlauf (Zurück-Taste) stimmt.
+fn zurueck_klicken(a: std::cell::RefMut<App>) {
+    let b = a.root.query_selector("[data-act=back]").ok().flatten().and_then(|b| b.dyn_into::<HtmlElement>().ok());
+    drop(a);
+    if let Some(b) = b {
+        // erst nach dem laufenden Ereignis: der Klick-Empfänger ist nicht wiedereintrittsfähig
+        spawn_local(async move { b.click() });
+    }
+}
+
+/// Die Nummer gilt für alle Zählwerke eines Messpunkts.
+fn punkt_aendern(a: &mut App, punkt: &str, f: impl Fn(&mut logic::Zaehler)) {
+    let keys: Vec<String> = aktuell(a).map(|(_, p)| p.zaehler.iter().filter(|z| z.punkt == punkt).map(|z| z.key()).collect()).unwrap_or_default();
+    for k in keys {
+        zaehler_aendern(a, &k, &f);
+    }
+}
+
+/// Formular „Zähler ergänzen“ übernehmen.
+fn zaehler_dazu(a: &mut App) -> Result<(), String> {
+    let wert = |n: &str| -> String {
+        let Some(el) = a.root.query_selector(&format!("[data-n={n}]")).ok().flatten() else { return String::new() };
+        match el.dyn_ref::<web_sys::HtmlSelectElement>() {
+            Some(s) => s.value(),
+            None => el.dyn_ref::<web_sys::HtmlInputElement>().map(|i| i.value()).unwrap_or_default(),
+        }
+        .trim()
+        .to_string()
+    };
+    let (typ, raum, stelle, nummer) = (wert("typ"), wert("raum"), wert("stelle"), wert("nummer"));
+    let art = a.stand.as_ref().and_then(|s| s.zaehlerarten.iter().find(|t| t.code == typ)).cloned().ok_or("Bitte die Zählerart wählen.")?;
+    if nummer.is_empty() {
+        return Err("Bitte die Zählernummer eingeben.".into());
+    }
+    let gleich = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
+    if let Some((_, p)) = aktuell(a) {
+        if let Some(z) = p.zaehler.iter().find(|z| gleich(&z.nummer) == gleich(&nummer) || gleich(&z.neue_nummer) == gleich(&nummer)) {
+            return Err(format!("Diese Nummer steht schon bei {}.", z.name));
+        }
+    }
+    let ort = [raum, stelle].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let id = format!("N{}-{:04}", js_sys::Date::now() as u64, (js_sys::Math::random() * 1e4) as u32);
+    let e = entwurf(a).ok_or("Das Protokoll ist nicht mehr offen.")?;
+    for z in logic::zaehler_neu(&art, &id, &ort, &nummer) {
+        e.zaehler.insert(z.key(), z);
+    }
+    e.geaendert = true;
+    Ok(())
+}
+
 /// Mangel der offenen Ansicht ändern.
 fn mangel_aendern(a: &mut App, f: impl FnOnce(&mut Mangel)) {
     let Some(Ansicht::Mangel(id)) = a.weg.last().cloned() else { return };
@@ -454,6 +525,8 @@ fn eingabe(a: &mut App, feld: &str, key: &str, wert: &str) -> bool {
                 z.eingabe = Some(w);
             });
         }
+        "m.nummer" => punkt_aendern(a, key, |z| z.neue_nummer = w.clone()),
+        "m.getauscht" => punkt_aendern(a, key, |z| z.getauscht_am = w.clone()),
         "m.bemerkung" => zaehler_aendern(a, key, |z| z.bemerkung = w),
         "c.wert" | "c.bemerkung" => {
             let Some(mut c) = aktuell(a).and_then(|(_, p)| p.pruefpunkte.into_iter().find(|c| c.code == key)) else { return false };
@@ -721,6 +794,7 @@ fn paint(a: &mut App) {
             Ansicht::Protokoll(_) => protokoll_html(a, &p),
             Ansicht::Raum(r) => raum_html(a, &p, r),
             Ansicht::Zaehler => zaehler_html(a, &p),
+            Ansicht::ZaehlerNeu => zaehler_neu_html(a, &p),
             Ansicht::Pruefliste => pruefliste_html(&p),
             Ansicht::Maengel => maengel_html(a, &p),
             Ansicht::Mangel(id) => mangel_html(a, &p, id),
@@ -1026,7 +1100,7 @@ fn stand_hinweis(text: &str, letzter: Option<f64>) -> String {
 /// Hinweis am Feld ändern, ohne neu zu zeichnen – sonst verliert das nächste Feld die Tastatur.
 fn hinweis_setzen(a: &App, feld: &str, key: &str, wert: &str) {
     let text = match feld {
-        "m.stand" => stand_hinweis(wert, aktuell(a).and_then(|(_, p)| p.zaehler.into_iter().find(|z| z.key() == key)).and_then(|z| z.letzter)),
+        "m.stand" => stand_hinweis(wert, aktuell(a).and_then(|(_, p)| p.zaehler.into_iter().find(|z| z.key() == key)).and_then(|z| z.vergleich())),
         "d.text" if wert.contains(logic::LUECKE) => LUECKE_HINWEIS.into(),
         "d.text" => String::new(),
         _ => return,
@@ -1046,27 +1120,75 @@ fn hinweis_setzen(a: &App, feld: &str, key: &str, wert: &str) {
 
 fn zaehler_html(a: &App, p: &Protokoll) -> String {
     let mut h = zurueck("Übersicht") + "<h2>Zählerstände</h2>";
-    for z in &p.zaehler {
+    for (i, z) in p.zaehler.iter().enumerate() {
         let k = z.key();
+        let erstes = i == 0 || p.zaehler[i - 1].punkt != z.punkt;
         let text = z.eingabe.clone().unwrap_or_else(|| z.stand.map(logic::zahl_de).unwrap_or_default());
-        let hinweis = stand_hinweis(&text, z.letzter);
-        let wo = [z.nummer.as_str(), z.ort.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let hinweis = stand_hinweis(&text, z.vergleich());
+        let nummer = if z.neu() { "ergänzt" } else { z.nummer.as_str() };
+        let wo = [nummer, z.ort.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let zuletzt = z.letzter.map(|l| format!("zuletzt {} am {}", logic::zahl_de(l), logic::datum_de(&z.letzter_am))).unwrap_or_else(|| "noch kein Stand".into());
         h.push_str(&format!(
-            "<section class=\"bauteil anmerkung\"><h3>{}</h3><p class=\"meta\">{}</p><label>Stand<span class=\"stand\"><input data-f=\"m.stand\" data-k=\"{2}\" inputmode=\"decimal\" autocomplete=\"off\" value=\"{3}\"><span>{4}</span></span><span class=\"meta\">{5}</span></label>",
+            "<section class=\"bauteil anmerkung\"><h3>{}</h3><p class=\"meta\">{}</p>{6}<label>Stand<span class=\"stand\"><input data-f=\"m.stand\" data-k=\"{2}\" inputmode=\"decimal\" autocomplete=\"off\" value=\"{3}\"><span>{4}</span></span><span class=\"meta\">{5}</span></label>",
             esc(&z.name),
             esc(&wo),
             esc(&k),
             esc(&text),
             esc(&z.einheit),
-            esc(&zuletzt)
+            esc(&zuletzt),
+            if erstes && a.stand.as_ref().is_some_and(|s| !s.zaehlerarten.is_empty()) { nummer_html(p, z) } else { String::new() }
         ));
         h.push_str(&format!("<p class=\"status warn\" data-hinweis{}>{}</p>", if hinweis.is_empty() { " hidden" } else { "" }, esc(&hinweis)));
         h.push_str(&format!("<label>Bemerkung<span class=\"meta\">Ohne Stand: warum, z. B. „nicht zugänglich“</span><input data-f=\"m.bemerkung\" data-k=\"{}\" autocomplete=\"off\" value=\"{}\"></label>", esc(&k), esc(&z.bemerkung)));
         h.push_str(&fotos_html(a, p, &format!("m:{k}"), &z.fotos));
+        if z.neu() && erstes {
+            h.push_str(&format!("<p class=\"knoepfe\"><button class=\"ghost\" data-act=\"zaehler-weg\" data-k=\"{}\">Zähler wieder entfernen</button></p>", esc(&z.punkt)));
+        }
         h.push_str("</section>");
     }
+    if a.stand.as_ref().is_some_and(|s| !s.zaehlerarten.is_empty()) {
+        h.push_str("<p class=\"knoepfe\"><button class=\"ghost\" data-act=\"open\" data-ziel=\"zaehler-neu\">+ Zähler ergänzen</button></p>");
+    }
     h
+}
+
+/// Nummer stimmt nicht: getauscht oder falsch eingetragen; beim ergänzten Zähler nur die Nummer.
+fn nummer_html(p: &Protokoll, z: &logic::Zaehler) -> String {
+    let k = esc(&z.punkt);
+    let mut h = String::new();
+    if !z.neu() {
+        h.push_str("<div class=\"wahl\" role=\"group\" aria-label=\"Nummer stimmt nicht\">");
+        for (w, t) in [(logic::GETAUSCHT, "Zähler getauscht"), (logic::BERICHTIGT, "Nummer falsch")] {
+            let an = z.nummer_art == w;
+            h.push_str(&format!("<button class=\"chip{}\" aria-pressed=\"{an}\" data-act=\"nummer-art\" data-k=\"{k}\" data-w=\"{w}\">{t}</button>", if an { " an" } else { "" }));
+        }
+        h.push_str("</div>");
+    }
+    if !z.nummer_art.is_empty() {
+        h.push_str(&format!("<label>{}<input data-f=\"m.nummer\" data-k=\"{k}\" autocomplete=\"off\" value=\"{}\"></label>", if z.nummer_art == logic::BERICHTIGT { "Richtige Zählernummer" } else { "Neue Zählernummer" }, esc(&z.neue_nummer)));
+    }
+    if z.nummer_art == logic::GETAUSCHT {
+        h.push_str(&format!(
+            "<label>Getauscht am<span class=\"meta\">Wenn bekannt. Ohne Datum zählt der neue Zähler ab heute mit dem Stand unten.</span><input type=\"date\" data-f=\"m.getauscht\" data-k=\"{k}\" max=\"{}\" value=\"{}\"></label>",
+            esc(&p.datum),
+            esc(&z.getauscht_am)
+        ));
+    }
+    h
+}
+
+fn zaehler_neu_html(a: &App, p: &Protokoll) -> String {
+    let mut h = zurueck("Zählerstände") + "<h2>Zähler ergänzen</h2><p class=\"meta\">Für einen Zähler, der nicht in der Liste steht. Beim Abschluss des Protokolls wird er im Programm angelegt.</p><label>Zählerart<select data-n=\"typ\"><option value=\"\">– wählen –</option>";
+    for t in a.stand.iter().flat_map(|s| &s.zaehlerarten) {
+        h.push_str(&format!("<option value=\"{}\">{}</option>", esc(&t.code), esc(&t.name)));
+    }
+    h.push_str("</select></label><label>Raum<select data-n=\"raum\"><option value=\"\">anderer Ort</option>");
+    for (r, _, _) in logic::raeume(p) {
+        h.push_str(&format!("<option>{}</option>", esc(&r)));
+    }
+    h + "</select></label><label>Genaue Stelle<span class=\"meta\">Wenn nötig, z. B. „unter der Spüle“ oder „Keller“</span><input data-n=\"stelle\" autocomplete=\"off\"></label>\
+         <label>Zählernummer<input data-n=\"nummer\" autocomplete=\"off\"></label><p class=\"status warn\" data-hinweis hidden></p>\
+         <p class=\"knoepfe\"><button class=\"primary\" data-act=\"zaehler-dazu\">Übernehmen</button></p><p class=\"meta\">Stand und Foto danach in der Liste.</p>"
 }
 
 fn pruefliste_html(p: &Protokoll) -> String {

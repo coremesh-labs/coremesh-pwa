@@ -20,6 +20,8 @@ pub struct Stand {
     pub kategorien: Vec<Kategorie>,
     pub verantwortung: Vec<Verantwortung>,
     pub texte: Vec<Baustein>,
+    /// zum Ergänzen fehlender Zähler; leer = der Server kann das noch nicht
+    pub zaehlerarten: Vec<Zaehlerart>,
     pub protokolle: Vec<Protokoll>,
 }
 
@@ -62,6 +64,28 @@ pub struct Baustein {
     /// nur für diese Protokollarten; leer = alle
     pub arten: Vec<String>,
 }
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Zaehlerart {
+    pub code: String,
+    pub name: String,
+    pub sparte: String,
+    pub zaehlwerke: Vec<Zaehlwerk>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Zaehlwerk {
+    pub code: String,
+    pub name: String,
+    pub einheit: String,
+}
+
+/// Was mit der Zählernummer ist (nummer_art).
+pub const NEU: &str = "NEW";
+pub const GETAUSCHT: &str = "REPLACED";
+pub const BERICHTIGT: &str = "CORRECTED";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -117,6 +141,12 @@ pub struct Zaehler {
     pub stand: Option<f64>,
     pub bemerkung: String,
     pub fotos: Vec<i64>,
+    /// leer = die Nummer stimmt; sonst NEU, GETAUSCHT, BERICHTIGT
+    pub nummer_art: String,
+    pub neue_nummer: String,
+    /// leer = am Tag des Protokolls
+    pub getauscht_am: String,
+    pub typ: String,
     /// Eingabe, wie sie im Feld steht (nur Entwurf)
     pub eingabe: Option<String>,
 }
@@ -126,7 +156,34 @@ impl Zaehler {
         format!("{}|{}", self.punkt, self.zaehlwerk)
     }
     pub fn erledigt(&self) -> bool {
-        self.stand.is_some() || !self.bemerkung.trim().is_empty()
+        (self.stand.is_some() || (!self.bemerkung.trim().is_empty() && !self.braucht_stand())) && !self.nummer_fehlt()
+    }
+    /// Letzter Stand zum Vergleich; nach einem Tausch gehört er zum alten Zähler.
+    pub fn vergleich(&self) -> Option<f64> {
+        self.letzter.filter(|_| self.nummer_art != GETAUSCHT)
+    }
+    pub fn neu(&self) -> bool {
+        self.nummer_art == NEU
+    }
+    pub fn nummer_fehlt(&self) -> bool {
+        !self.nummer_art.is_empty() && self.neue_nummer.trim().is_empty()
+    }
+    /// Beim Tausch ohne Datum ist der Stand der Anfangsstand.
+    fn braucht_stand(&self) -> bool {
+        self.nummer_art == GETAUSCHT && self.getauscht_am.is_empty()
+    }
+    /// Zählernummer mit dem, was vor Ort festgestellt wurde (wie im Druck des Servers).
+    pub fn nummer_text(&self) -> String {
+        let neu = self.neue_nummer.trim();
+        let was = match self.nummer_art.as_str() {
+            _ if neu.is_empty() => return self.nummer.clone(),
+            NEU => return format!("{neu} (neu erfasst)"),
+            GETAUSCHT if !self.getauscht_am.is_empty() => format!("getauscht am {}", datum_de(&self.getauscht_am)),
+            GETAUSCHT => "getauscht".into(),
+            BERICHTIGT => "berichtigt".into(),
+            _ => return self.nummer.clone(),
+        };
+        if self.nummer.is_empty() { format!("{neu} ({was})") } else { format!("{neu} ({was}, bisher {})", self.nummer) }
     }
 }
 
@@ -200,6 +257,8 @@ pub struct Entwurf {
     /// neue Mängel in der Reihenfolge ihrer Kennung (beginnt mit der Zeit)
     pub maengel: BTreeMap<String, Mangel>,
     pub weg: BTreeSet<String>,
+    /// wieder entfernte ergänzte Zähler (Messpunkt)
+    pub weg_zaehler: BTreeSet<String>,
     pub bemerkungen: Option<String>,
     pub foto_nr: i64,
     /// seit dem letzten Senden geändert
@@ -219,6 +278,7 @@ impl Entwurf {
             && self.teilnehmer.is_empty()
             && self.maengel.is_empty()
             && self.weg.is_empty()
+            && self.weg_zaehler.is_empty()
             && self.bemerkungen.is_none()
     }
 }
@@ -231,9 +291,15 @@ pub fn sicht(p: &Protokoll, e: &Entwurf) -> Protokoll {
             (z.zustand, z.bemerkung, z.fotos) = (x.zustand.clone(), x.bemerkung.clone(), x.fotos.clone());
         }
     }
-    for z in &mut p.zaehler {
-        if let Some(x) = e.zaehler.get(&z.key()) {
-            (z.stand, z.bemerkung, z.fotos, z.eingabe) = (x.stand, x.bemerkung.clone(), x.fotos.clone(), x.eingabe.clone());
+    p.zaehler.retain(|z| !e.weg_zaehler.contains(&z.punkt));
+    for (k, x) in &e.zaehler {
+        match p.zaehler.iter_mut().find(|z| &z.key() == k) {
+            Some(z) => {
+                (z.stand, z.bemerkung, z.fotos, z.eingabe) = (x.stand, x.bemerkung.clone(), x.fotos.clone(), x.eingabe.clone());
+                (z.nummer_art, z.neue_nummer, z.getauscht_am) = (x.nummer_art.clone(), x.neue_nummer.clone(), x.getauscht_am.clone());
+            }
+            None if x.neu() => p.zaehler.push(x.clone()),
+            None => {}
         }
     }
     for c in &mut p.pruefpunkte {
@@ -278,11 +344,19 @@ pub fn nachricht(id: &str, e: &Entwurf, stand: &str) -> String {
         "stand": stand,
         "text": format!("{} – erfasst", e.titel),
         "zeilen": e.zeilen.values().map(|z| json!({"zeile": z.zeile, "zustand": z.zustand, "bemerkung": z.bemerkung, "fotos": z.fotos})).collect::<Vec<_>>(),
-        "zaehler": e.zaehler.values().map(|z| json!({"punkt": z.punkt, "zaehlwerk": z.zaehlwerk, "stand": z.stand, "bemerkung": z.bemerkung, "fotos": z.fotos})).collect::<Vec<_>>(),
+        "zaehler": e.zaehler.values().map(|z| {
+            let mut v = json!({"punkt": z.punkt, "zaehlwerk": z.zaehlwerk, "stand": z.stand, "bemerkung": z.bemerkung, "fotos": z.fotos,
+                "nummer_art": z.nummer_art, "neue_nummer": z.neue_nummer.trim(), "getauscht_am": z.getauscht_am});
+            if z.neu() {
+                (v["typ"], v["name"], v["ort"], v["einheit"]) = (json!(z.typ), json!(z.name), json!(z.ort), json!(z.einheit));
+            }
+            v
+        }).collect::<Vec<_>>(),
         "pruefpunkte": e.pruefpunkte.values().map(|c| json!({"code": c.code, "wert": c.wert, "bemerkung": c.bemerkung})).collect::<Vec<_>>(),
         "teilnehmer": e.teilnehmer.values().map(|t| json!({"zeile": t.zeile, "anwesend": t.anwesend})).collect::<Vec<_>>(),
         "maengel": e.maengel.values().filter(|m| !m.text.trim().is_empty()).collect::<Vec<_>>(),
         "weg": e.weg,
+        "weg_zaehler": e.weg_zaehler,
     });
     if let Some(b) = &e.bemerkungen {
         d["bemerkungen"] = json!(b);
@@ -349,6 +423,24 @@ pub fn baustein_waehlen(s: &Stand, datum: &str, m: &mut Mangel, code: &str) {
     }
 }
 
+/// Ergänzter Zähler: je Zählwerk der Zählerart eine Zeile.
+pub fn zaehler_neu(art: &Zaehlerart, id: &str, ort: &str, nummer: &str) -> Vec<Zaehler> {
+    art.zaehlwerke
+        .iter()
+        .map(|w| Zaehler {
+            punkt: id.into(),
+            zaehlwerk: w.code.clone(),
+            name: [art.sparte.as_str(), ort, if art.zaehlwerke.len() > 1 { w.name.as_str() } else { "" }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
+            ort: ort.into(),
+            einheit: w.einheit.clone(),
+            nummer_art: NEU.into(),
+            neue_nummer: nummer.trim().into(),
+            typ: art.code.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// Was für ein vollständiges Protokoll noch fehlt.
 pub fn offen(p: &Protokoll) -> Vec<String> {
     let mut out = Vec::new();
@@ -358,7 +450,8 @@ pub fn offen(p: &Protokoll) -> Vec<String> {
         n => out.push(format!("{n} {viele}")),
     };
     zahl(p.zeilen.iter().filter(|z| z.zustand.is_empty()).count(), "Bauteil ohne Zustand", "Bauteile ohne Zustand");
-    zahl(p.zaehler.iter().filter(|z| !z.erledigt()).count(), "Zähler ohne Stand", "Zähler ohne Stand");
+    zahl(p.zaehler.iter().filter(|z| z.nummer_fehlt()).count(), "Zähler ohne neue Nummer", "Zähler ohne neue Nummer");
+    zahl(p.zaehler.iter().filter(|z| !z.nummer_fehlt() && !z.erledigt()).count(), "Zähler ohne Stand", "Zähler ohne Stand");
     zahl(p.pruefpunkte.iter().filter(|c| c.wert.is_empty()).count(), "Prüfpunkt offen", "Prüfpunkte offen");
     zahl(p.maengel.iter().filter(|m| m.text.contains(LUECKE)).count(), "Mangel mit Lücke „…“ im Text", "Mängel mit Lücke „…“ im Text");
     zahl(p.maengel.iter().filter(|m| m.text.trim().is_empty()).count(), "Mangel ohne Beschreibung", "Mängel ohne Beschreibung");
@@ -503,6 +596,34 @@ mod tests {
         // Tage des Bausteins nur für seine Verantwortung
         assert_eq!(frist(&s, "2027-01-29", "KABEL", "TENANT"), "2027-02-12");
         assert_eq!(frist(&s, "2027-01-29", "KABEL", "NONE"), "");
+    }
+
+    #[test]
+    fn zaehlernummern() {
+        let s = stand();
+        let p = &s.protokolle[0];
+        let mut e = Entwurf::default();
+        let mut z = Zaehler { nummer: "4711".into(), nummer_art: GETAUSCHT.into(), bemerkung: "verdreckt".into(), ..p.zaehler[0].clone() };
+        assert!(z.nummer_fehlt() && !z.erledigt());
+        z.neue_nummer = " 5000".into();
+        assert!(!z.erledigt(), "Tausch heute braucht den Anfangsstand");
+        z.getauscht_am = "2026-06-01".into();
+        assert!(z.erledigt() && z.vergleich().is_none());
+        assert_eq!(z.nummer_text(), "5000 (getauscht am 01.06.2026, bisher 4711)");
+        e.zaehler.insert(z.key(), z);
+        let art = Zaehlerart { code: "GT1".into(), name: "Stromzähler".into(), sparte: "Strom".into(), zaehlwerke: vec![Zaehlwerk { code: "HT".into(), name: "Tag".into(), einheit: "kWh".into() }, Zaehlwerk { code: "NT".into(), name: "Nacht".into(), einheit: "kWh".into() }] };
+        for z in zaehler_neu(&art, "n1", "Flur", "8000") {
+            e.zaehler.insert(z.key(), z);
+        }
+        let v = sicht(p, &e);
+        assert_eq!(v.zaehler.iter().map(|z| z.name.as_str()).collect::<Vec<_>>(), ["Kaltwasser", "Strom Flur Tag", "Strom Flur Nacht"]);
+        assert_eq!(v.zaehler[1].nummer_text(), "8000 (neu erfasst)");
+        let n: Value = serde_json::from_str(&nachricht("UA", &e, "x")).unwrap();
+        let l = n["daten"]["zaehler"].as_array().unwrap();
+        assert_eq!((l[0]["neue_nummer"].as_str(), l[0].get("typ"), l[1]["typ"].as_str(), l[1]["ort"].as_str()), (Some("5000"), None, Some("GT1"), Some("Flur")));
+        e.weg_zaehler.insert("n1".into());
+        e.zaehler.retain(|_, z| z.punkt != "n1");
+        assert_eq!(sicht(p, &e).zaehler.len(), 1);
     }
 
     #[test]
